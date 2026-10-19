@@ -44,6 +44,7 @@ O esquema `Member` não diferencia maiúsculas de minúsculas. O ID e a chave s�
 * Campos desconhecidos em um JSON são ignorados (para um cliente novo não quebrar um servidor antigo). O cliente também deve ignorar campos desconhecidos nas respostas, que é o comportamento padrão do `encoding/json`.
 * Qualquer endereço que não seja uma rota deste documento responde `404` com `NOT_FOUND`, em JSON.
 * Todas as listas vazias saem como `[]`, nunca como `null`. O cliente deve enviar o mesmo: **em Go, uma lista `nil` vira `null` no JSON**, então use uma lista vazia (`[]string{}`) quando não houver itens.
+* Valores que o cliente coloca na **URL** devem ser codificados para URL: o ID do retrato (que vem do que o usuário digitou) e o valor de `?folder=` (que pode ter espaços e acentos). Em Go, use `url.PathEscape` para o ID e `url.Values` (ou `url.QueryEscape`) para o `folder`, e não concatene texto.
 > [!NOTE]
 > Os hashes dos exemplos deste documento são reais: `9f86d081...` é o SHA-256 do texto `test`, `2cf24dba...` é o de `hello` e `e3b0c442...` é o do conteúdo vazio. Eles aparecem abreviados só para caber na tela. Em uso real, sempre vão completos.
  
@@ -55,7 +56,7 @@ O esquema `Member` não diferencia maiúsculas de minúsculas. O ID e a chave s�
 |---|---|
 | `login` | nenhuma: só grava o endereço e a credencial na configuração |
 | `backup` | `propose`, depois um `PUT` de blob para **cada** hash que falta (um de cada vez), depois a criação do retrato |
-| `list` | listar retratos |
+| `list` | listar retratos (com `?folder=<nome>` quando o usuário informou `--name`) |
 | `restore` | ver o conteúdo do retrato, depois um `GET` de blob para **cada** arquivo |
 | `delete` | apagar o retrato |
  
@@ -81,7 +82,7 @@ O servidor não confia no cliente, e o cliente também não deve confiar cegamen
 | **Listas vazias** | enviar `[]`, nunca `null` (em Go, uma lista `nil` vira `null`) |
 | **Caminhos antes de enviar** | conferir cada caminho com as regras de `files[].path` (veja [Criar um retrato](#criar-um-retrato)). Se algum não for aceito (barra invertida, caractere de controle ou mais de 4096 caracteres), **não enviar nada** e mostrar qual arquivo é o problema: o servidor só responderia `INVALID_REQUEST`, sem dizer qual arquivo foi |
 | **Arquivo que muda durante o backup** | se o arquivo mudar entre o cálculo do hash e o envio, o servidor responde `INVALID_HASH`. O cliente deve avisar o usuário e interromper, sem criar o retrato. Rodar o backup de novo resolve |
-| **Conferir ao baixar** | depois de baixar um blob, conferir o SHA-256 e o tamanho (`Content-Length`) **antes** de gravar o arquivo no lugar final |
+| **Conferir ao baixar** | depois de baixar um blob, conferir o SHA-256 e o tamanho (`Content-Length`) **antes** de gravar o arquivo no lugar final. Se a resposta vier sem `Content-Length`, tratar como erro e não gravar nada |
 | **Caminhos ao restaurar** | recusar qualquer `path` absoluto ou com `..`, mesmo que o servidor tenha aceitado, e conferir **todos** os caminhos antes de baixar o primeiro arquivo. Gravar sempre dentro da pasta de destino escolhida |
 | **Separadores** | guardar e enviar sempre `/` nos caminhos, e converter para o separador do sistema ao gravar (`filepath.FromSlash`) |
 | **O que entra no retrato** | só arquivos comuns. Pastas vazias, links simbólicos, permissões e outros tipos de arquivo ficam de fora, e o cliente deve avisar quando pular algo |
@@ -110,7 +111,7 @@ O cliente deve decidir o que fazer pelo código em `error`, **nunca** pelo texto
 | Código | HTTP | Quando acontece | O que o cliente faz |
 |---|---|---|---|
 | 🔑 `UNAUTHORIZED` | 401 | Cabeçalho ausente, mal formado, ou ID/chave que não conferem. É a **mesma** resposta para todos esses casos | Manda o usuário rodar `login` de novo |
-| ❓ `INVALID_REQUEST` | 400 | JSON inválido ou grande demais, campo obrigatório ausente ou fora das regras, hash ou ID malformado na URL | Mostra o erro e para. Ao criar o retrato, pede para conferir `--name`, `--label` e os nomes dos arquivos |
+| ❓ `INVALID_REQUEST` | 400 | JSON inválido ou grande demais, campo obrigatório ausente ou fora das regras, hash ou ID malformado na URL | Ao criar o retrato, pede para conferir `--name`, `--label` e os nomes dos arquivos. Em `restore` e `delete`, com ID malformado, pede para usar um ID mostrado pelo `list`. Nos outros casos, mostra o erro e para |
 | 🧬 `INVALID_HASH` | 400 | O SHA-256 do blob enviado não é o hash informado na URL | Avisa que o arquivo mudou durante o backup e para, sem criar o retrato |
 | 🔍 `NOT_FOUND` | 404 | Retrato ou blob inexistente (ou pertencente a outro membro), ou rota que não existe | Informa que o retrato (ou arquivo) não foi encontrado |
 | 🧩 `MISSING_BLOBS` | 409 | O retrato cita blobs que o servidor não tem | Manda o usuário rodar o backup de novo |
@@ -259,7 +260,7 @@ Depois de enviar os blobs que faltavam, o cliente manda a lista de arquivos da p
  
 🔵 **`GET /v1/snapshots`**
  
-Aceita o parâmetro opcional `?folder=Projetos_Faculdade`, que filtra pelo nome exato da pasta (maiúsculas e minúsculas contam). Os mais recentes vêm primeiro.
+Aceita o parâmetro opcional `?folder=Projetos_Faculdade`, que filtra pelo nome exato da pasta (maiúsculas e minúsculas contam). Os mais recentes vêm primeiro. O comando `list --name <nome>` do cliente envia exatamente este parâmetro.
  
 **📥 O que o cliente recebe, `200 OK`**
  
@@ -288,7 +289,7 @@ Aceita o parâmetro opcional `?folder=Projetos_Faculdade`, que filtra pelo nome 
  
 🔵 **`GET /v1/snapshots/{snapshot_id}`**
  
-O `snapshot_id` tem a forma `snap_` seguida de um número inteiro positivo, sem zeros à esquerda (`snap_1`, `snap_12`). O cliente entrega ao servidor o ID exatamente como o usuário o digitou: quem decide se está malformado é o servidor. A resposta **não é paginada**: traz todos os arquivos de uma vez.
+O `snapshot_id` tem a forma `snap_` seguida de um número inteiro positivo, sem zeros à esquerda (`snap_1`, `snap_12`). O cliente entrega ao servidor o ID exatamente como o usuário o digitou (apenas codificado para URL): quem decide se está malformado é o servidor. A resposta **não é paginada**: traz todos os arquivos de uma vez.
  
 **📥 O que o cliente recebe, `200 OK`**
  
@@ -317,7 +318,7 @@ O `snapshot_id` tem a forma `snap_` seguida de um número inteiro positivo, sem 
  
 🔵 **`GET /v1/blobs/{hash}`**
  
-**📥 O que o cliente recebe, `200 OK`**, com `Content-Type: application/octet-stream`, o cabeçalho `Content-Length` e o conteúdo do arquivo no corpo. O cliente lê o corpo em fluxo e confere o SHA-256 e o tamanho (`Content-Length`) **antes** de gravar o arquivo no lugar final.
+**📥 O que o cliente recebe, `200 OK`**, com `Content-Type: application/octet-stream`, o cabeçalho `Content-Length` e o conteúdo do arquivo no corpo. O cliente lê o corpo em fluxo e confere o SHA-256 e o tamanho (`Content-Length`) **antes** de gravar o arquivo no lugar final. O servidor sempre envia o `Content-Length`. Se a resposta vier sem ele, o cliente trata como erro e **não grava nada**, pois não conseguiria conferir o tamanho.
  
 **⚠️ Erros:** `UNAUTHORIZED`, `INVALID_REQUEST` (hash malformado), `NOT_FOUND`
  
@@ -332,4 +333,3 @@ Apaga **apenas o registro do retrato**. Os blobs continuam guardados no servidor
 **📥 O que o cliente recebe, `204 No Content`**, sem corpo.
  
 **⚠️ Erros:** `UNAUTHORIZED`, `INVALID_REQUEST` (ID malformado), `NOT_FOUND`
- 
