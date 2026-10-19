@@ -17,7 +17,6 @@ O servidor fica em outro repositório (`backup-server`), e os dois formam o mesm
 * ⏪ Restaura qualquer retrato em uma pasta que você escolher.
 * 🗑️ Apaga os retratos que você não quer mais.
 Veja os detalhes em [docs/functioning.md](docs/functioning.md).
- 
 ## Antes de começar
  
 Você precisa de duas coisas:
@@ -43,21 +42,21 @@ backup-client login --server http://<endereço-do-servidor>:8080 --credential <I
 Depois, é só usar:
  
 ```
-backup-client backup ~/MinhaPasta --label "Antes de formatar o PC"
+backup-client backup --path ~/MinhaPasta --label "Antes de formatar o PC"
 backup-client list
-backup-client restore snap_1 --to ~/restaurado
-backup-client delete snap_1
+backup-client restore --snapshot snap_1 --to ~/restaurado
+backup-client delete --snapshot snap_1
 ```
  
 | Comando | O que faz |
 |---|---|
 | `login` | Guarda o endereço do servidor e a credencial |
-| `backup <pasta>` | Envia a pasta e imprime o ID do retrato criado |
-| `list` | Lista os retratos (opção `--folder` filtra por pasta) |
-| `restore <retrato> --to <pasta>` | Restaura o retrato dentro da pasta de destino |
-| `delete <retrato>` | Apaga o retrato |
+| `backup --path <pasta>` | Envia a pasta e imprime o ID do retrato criado (opções `--name` e `--label`) |
+| `list` | Lista os retratos (a opção `--name` filtra pelo nome da pasta do retrato) |
+| `restore --snapshot <retrato> --to <pasta>` | Restaura o retrato dentro da pasta de destino |
+| `delete --snapshot <retrato>` | Apaga o retrato |
  
-Todos os parâmetros de cada comando estão em [docs/functioning.md](docs/functioning.md#comandos-do-cliente).
+Todos os parâmetros têm nome (`--opção valor`) e podem vir em qualquer ordem. `backup-client <comando> --help` mostra os parâmetros de cada comando, e todos eles estão descritos em [docs/functioning.md](docs/functioning.md#comandos-do-cliente).
  
 ## Onde ficam as suas configurações
  
@@ -94,4 +93,3 @@ Esta é a versão **MVP**, a mais simples que permite proteger várias pastas. *
 | 🔌 [docs/protocol.md](docs/protocol.md) | Como o cliente e o servidor conversam? |
 | 🏗️ [docs/architecture.md](docs/architecture.md) | Com o que o cliente é feito e onde fica cada coisa? |
 | 🤝 [CONTRIBUTING.md](CONTRIBUTING.md) | Como escrevo, testo e envio código neste projeto? |
- 
