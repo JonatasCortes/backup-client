@@ -9,10 +9,12 @@ Este documento mostra com o que o `backup-client` é feito e onde fica cada cois
 * [Quem pode importar quem](#quem-pode-importar-quem)
 * [Quem valida o quê](#quem-valida-o-quê)
 * [Configuração em disco](#configuração-em-disco)
+* [Parâmetros dos comandos](#parâmetros-dos-comandos)
 * [Como cada comando funciona por dentro](#como-cada-comando-funciona-por-dentro)
 * [Escrita segura ao restaurar](#escrita-segura-ao-restaurar)
 * [Mensagens e códigos de saída](#mensagens-e-códigos-de-saída)
 * [O servidor](#o-servidor)
+* [Verificação manual com o servidor real](#verificação-manual-com-o-servidor-real)
 ---
  
 ## Tecnologias
@@ -33,7 +35,6 @@ Usamos **somente a biblioteca padrão**:
 | 🔄 `context` | cancelamento (`Ctrl+C` no meio de um backup) |
 | 🚩 `flag` | parâmetros e subcomandos |
 | 🧪 `testing`, `net/http/httptest` | testes, com um servidor de mentira em porta local |
-| 🧪 `os/exec` | só no teste ponta a ponta: ligar o programa do servidor |
  
 > [!NOTE]
 > Não usar frameworks de linha de comando nem bibliotecas externas. Uma dependência externa só entra com justificativa escrita no Pull Request (o que ela resolve e por que a biblioteca padrão não basta).
@@ -58,9 +59,9 @@ backup-client/
 ├── .github/workflows/ci.yml
 │
 ├── go.mod
-├── main.go                ← escolhe o subcomando, liga tudo e devolve o código de saída
+├── main.go                ← run e dispatch: escolhe o subcomando, trata erros e Ctrl+C e devolve o código de saída
+├── wiring.go              ← defaultHandlers: a tabela "comando → função"
 ├── main_test.go
-├── e2e_test.go            ← teste ponta a ponta (servidor real, cliente real)
 │
 ├── config/                ← arquivo de configuração e formato da credencial
 │   ├── config.go
@@ -94,7 +95,7 @@ backup-client/
 | `scan` | Percorrer uma pasta, listar só os arquivos comuns, avisar do que foi pulado e calcular o SHA-256 de cada arquivo em fluxo |
 | `httpclient` | Falar com as sete rotas do protocolo: montar as requisições, enviar o cabeçalho `Authorization`, ler as respostas e transformar os erros do servidor em erros Go |
 | `commands` | A lógica de cada subcomando (`login`, `backup`, `list`, `restore`, `delete`): junta os outros pacotes e escreve o resultado na tela |
-| `main` | Escolher o subcomando, ler a configuração, cancelar tudo no `Ctrl+C` e devolver o código de saída |
+| `main` | Escolher o subcomando (`main.go`), manter a tabela de comandos (`wiring.go`), cancelar tudo no `Ctrl+C` e devolver o código de saída |
  
 ---
  
@@ -125,7 +126,7 @@ flowchart TD
 > [!TIP]
 > Para o `commands` ser testado sem rede e sem a pasta de configuração, ele declara no próprio arquivo uma **interface** com só os métodos que usa do `httpclient` e do `config`. O `main.go` entrega o objeto real, e os testes entregam uma versão falsa.
  
-O `main.go` tem uma função `run` que recebe os argumentos e os destinos de saída e devolve o código de saída. O `main` só a chama e encerra o programa com esse código. Assim, os testes executam o programa inteiro sem precisar de um terminal de verdade. O `main` escolhe o subcomando (a primeira palavra) e entrega o resto dos argumentos à função do `commands`, que lê os próprios parâmetros com um `flag.FlagSet`.
+O `main.go` tem a função `run(ctx, args, stdout, stderr) int`: ela recebe os parâmetros (sem o nome do programa) e as duas saídas e devolve o código de saída. O `main` só cria o contexto que é cancelado no `Ctrl+C`, chama a `run` e encerra o programa com esse código. A `run` chama a `dispatch`, que escolhe o subcomando pela primeira palavra, numa tabela (`defaultHandlers`, em `wiring.go`), entrega a ele os parâmetros restantes e converte o resultado em mensagem e código de saída. Cada função de comando tem a forma `func(ctx context.Context, args []string, stdout, stderr io.Writer) error` e lê os próprios parâmetros com um `flag.FlagSet` (veja [Parâmetros dos comandos](#parâmetros-dos-comandos)). Assim, os testes executam o programa inteiro sem precisar de um terminal de verdade, e cada nova função de comando muda só a sua linha da tabela.
  
 ---
  
@@ -135,6 +136,7 @@ O **servidor é a autoridade** sobre o formato dos dados: ele aplica todas as re
  
 | O que o cliente confere | Quando | Por quê |
 |---|---|---|
+| Todos os parâmetros obrigatórios foram informados e não sobrou argumento solto | no começo de cada comando, antes de qualquer outra coisa | Falhar sem ter feito nada, com uma mensagem que cita a opção |
 | Forma da credencial (`ID:chave`) e do endereço do servidor (começa com `http://` ou `https://` e tem endereço) | no `login` | Um erro de digitação aparece na hora, e não só no primeiro backup |
 | A pasta do backup existe e é uma pasta | no `backup`, antes de qualquer envio | Falhar sem ter feito nada |
 | Cada caminho de arquivo é aceito pelo protocolo (sem `\`, sem caracteres de controle, até 4096 caracteres) | no `backup`, **antes** de enviar qualquer arquivo | O servidor só diria `INVALID_REQUEST`, sem dizer qual arquivo é o problema. O cliente sabe, e mostra |
@@ -177,18 +179,42 @@ A configuração é um arquivo `config.json` dentro da pasta `backup-client` do 
  
 ---
  
+## Parâmetros dos comandos
+ 
+| Comando | Parâmetros obrigatórios | Parâmetros opcionais |
+|---|---|---|
+| `login` | `--server`, `--credential` | nenhum |
+| `backup` | `--path` | `--name`, `--label` |
+| `list` | nenhum | `--name` |
+| `restore` | `--snapshot`, `--to` | nenhum |
+| `delete` | `--snapshot` | nenhum |
+ 
+| Regra | Por quê |
+|---|---|
+| Todo valor é um parâmetro **com nome** (`--path ~/Fotos`, ou `--path=~/Fotos`). Nenhum comando aceita argumento solto | O pacote `flag` do Go para de ler opções no primeiro argumento sem `-`. Com parâmetros nomeados, a ordem nunca importa, e nenhum comando precisa de leitura própria de argumentos |
+| Cada comando cria o próprio `flag.FlagSet` com `flag.ContinueOnError` e a saída de erros do programa como destino das mensagens | O erro volta como `error` e quem decide o código de saída é o `main`. Com `flag.ExitOnError`, o comando encerraria o programa por conta própria e os testes não conseguiriam conferir nada |
+| Se sobrar argumento solto, o comando devolve `unexpected argument "<arg>": run backup-client <command> --help` | Falhar cedo e dizer o que fazer |
+| Se faltar um parâmetro obrigatório (ou ele vier vazio), o comando devolve `missing required option --path` (com o nome da opção que faltou) | Idem |
+| Um parâmetro desconhecido produz a mensagem do próprio `flag` (`flag provided but not defined`), seguida da ajuda do comando | Não vale reescrever o que a biblioteca padrão já faz |
+| `<comando> --help` mostra a ajuda do comando e termina com código `0` (o `flag` devolve `flag.ErrHelp`, e o `dispatch` o trata como sucesso) | Pedir ajuda não é uma falha |
+| `--name` significa sempre **o nome da pasta do retrato** (`folder_name` no protocolo): no `backup` define o nome, no `list` filtra | Uma ideia, um nome |
+| Sem `--name`, o `backup` converte `--path` em caminho absoluto (`filepath.Abs`) e usa o último elemento dele (`filepath.Base`). Assim, `--path .` e `--path ~/Fotos/` funcionam. Se não sobrar nome (por exemplo, a raiz do disco), o comando devolve `cannot derive a folder name from <path>: use --name` | O nome padrão é previsível e nunca vazio |
+ 
+---
+ 
 ## Como cada comando funciona por dentro
  
 | Comando | O que acontece |
 |---|---|
 | `login` | O `commands` confere a forma do endereço e da credencial e o `config` grava o arquivo |
-| `backup` | **1.** o `scan` percorre a pasta e calcula o hash de cada arquivo; **2.** `POST /v1/backup/propose` com todos os hashes; **3.** `PUT /v1/blobs/{hash}` para cada hash que falta, **um por vez**; **4.** `POST /v1/snapshots` com a lista de arquivos; **5.** imprime o ID do retrato |
-| `list` | `GET /v1/snapshots` (com `?folder=` se o `--folder` foi informado) e imprime uma linha por retrato |
-| `delete` | `DELETE /v1/snapshots/{id}` e imprime a confirmação |
-| `restore` | **1.** `GET /v1/snapshots/{id}`; **2.** confere se todos os caminhos são seguros; **3.** para cada arquivo, `GET /v1/blobs/{hash}` e a escrita segura da próxima seção |
+| `backup` | **1.** o `scan` percorre a pasta indicada em `--path` e calcula o hash de cada arquivo; **2.** `POST /v1/backup/propose` com todos os hashes; **3.** `PUT /v1/blobs/{hash}` para cada hash que falta, **um por vez**; **4.** `POST /v1/snapshots` com a lista de arquivos; **5.** imprime o ID do retrato |
+| `list` | `GET /v1/snapshots` (com `?folder=` se o `--name` foi informado) e imprime uma linha por retrato |
+| `delete` | `DELETE /v1/snapshots/{id}`, com o ID de `--snapshot`, e imprime a confirmação |
+| `restore` | **1.** `GET /v1/snapshots/{id}`, com o ID de `--snapshot`; **2.** confere se todos os caminhos são seguros; **3.** para cada arquivo, `GET /v1/blobs/{hash}` e a escrita segura da próxima seção |
  
 Detalhes do `backup`:
  
+* O nome da pasta do retrato é o `--name` ou, sem ele, o nome derivado de `--path` (veja [Parâmetros dos comandos](#parâmetros-dos-comandos)).
 * O `size` de cada arquivo é o número de bytes **lidos ao calcular o hash**, e não o tamanho que o sistema operacional informou, para os dois números nunca discordarem. O `mod_time` vem do sistema operacional e é enviado em UTC.
 * Os caminhos são guardados com `/` como separador (`filepath.ToSlash`), relativos à pasta protegida.
 * O hash é calculado lendo o arquivo em fluxo, e o arquivo é lido **de novo** no envio, sem nunca ser carregado inteiro na memória.
@@ -196,6 +222,7 @@ Detalhes do `backup`:
 * Só entram arquivos comuns. Links simbólicos e outros tipos de arquivo ficam de fora, e o cliente avisa quais foram pulados na saída de erros. Pastas vazias não entram.
 * Se uma etapa falhar, nenhum retrato é criado, e os arquivos já enviados continuam no servidor.
 Detalhes do `list`: cada linha mostra o ID, o nome da pasta, a data de criação **em UTC** (`2026-10-15 11:35`), a quantidade de arquivos e, se houver, o rótulo, como no exemplo do [functioning.md](functioning.md).
+O ID do retrato (`--snapshot`) e o valor de `--name` são colocados na URL **codificados para URL** (por exemplo, com `url.PathEscape` e `url.Values`), pois o nome da pasta pode ter espaços e acentos. O cliente **não** confere o formato do ID: quem decide se ele está malformado é o servidor.
  
 ---
  
@@ -231,7 +258,7 @@ O cliente escreve arquivos no computador de quem o usa, então esta é a parte e
 * Se a pessoa apertar `Ctrl+C`, o `main` cancela o contexto, o comando em andamento para (apagando os temporários que criou), e o programa termina com código `1` e a mensagem `interrupted`.
 * **Nenhuma mensagem, em nenhuma situação, mostra a chave nem a credencial.**
 O `httpclient` transforma as respostas de erro do servidor em um tipo Go com o código do protocolo, e o `commands` as traduz em mensagens que dizem o que fazer:
- 
+
 | Situação | Mensagem (exemplo) |
 |---|---|
 | Nenhuma configuração gravada | `not logged in: run backup-client login first` |
@@ -242,6 +269,12 @@ O `httpclient` transforma as respostas de erro do servidor em um tipo Go com o c
 | `INVALID_REQUEST` (ao criar o retrato) | `the server refused the snapshot: check --name, --label and the file names` |
 | `NOT_FOUND` | `snapshot <id> not found` |
 | `INTERNAL_ERROR` | `the server failed: look at the server terminal` |
+| `INVALID_REQUEST` (ID malformado, em `restore` ou `delete`) | `invalid snapshot id <id>: use an ID shown by backup-client list` |
+| Resposta de um blob sem `Content-Length` | `invalid response from the server: file <caminho> has no Content-Length` |
+| Parâmetro obrigatório ausente | `missing required option --path` |
+| Argumento solto | `unexpected argument "<arg>": run backup-client <command> --help` |
+| Nome da pasta não pôde ser derivado | `cannot derive a folder name from <path>: use --name` |
+| Resposta fora do protocolo (corpo que não é JSON) | `unexpected response from the server: HTTP <status>` |
  
 ---
  
@@ -250,5 +283,32 @@ O `httpclient` transforma as respostas de erro do servidor em um tipo Go com o c
 O `backup-server` fica em **outro repositório**, por organização, mas faz parte do mesmo projeto.
  
 * O cliente **não importa código do servidor**. A única ligação entre os dois é o [protocol.md](protocol.md), que é o contrato, e os exemplos de JSON dele são válidos de verdade e podem ser copiados para os testes do cliente.
-* Os testes de cada pacote usam um servidor de mentira (`httptest.NewServer`). Só o teste ponta a ponta (`e2e_test.go`) usa o servidor **de verdade**: ele liga o executável do servidor cujo caminho está na variável de ambiente `BACKUP_SERVER_BIN`, em uma porta e uma pasta de dados temporárias. Se a variável não estiver definida, o teste é **pulado**, e por isso o workflow do GitHub roda sem ele.
+* Os testes automáticos de cada pacote usam um servidor de mentira (`httptest.NewServer`). Não existe teste automático que ligue o cliente ao servidor de verdade: a integração entre os dois é conferida manualmente, pelo roteiro da seção [Verificação manual com o servidor real](#verificação-manual-com-o-servidor-real).
 * [functioning.md](functioning.md) e [protocol.md](protocol.md) contam o **mesmo comportamento** e o **mesmo contrato** dos arquivos de mesmo nome do repositório do servidor, só que do ponto de vista do cliente. O foco muda, os fatos não: regras, limites, nomes, códigos e exemplos de JSON são os mesmos nos dois repositórios.
+---
+ 
+## Verificação manual com o servidor real
+ 
+Como não há teste automático entre cliente e servidor, a integração é conferida à mão com este roteiro. Ele é executado por quem abre ou revisa um Pull Request que mude o que o cliente envia ou recebe (comandos `backup`, `list`, `restore` e `delete`, ou o pacote `httpclient`), e a descrição do Pull Request diz o resultado. **Antes da entrega final do projeto**, o roteiro completo é executado pelo menos uma vez em cada sistema (Windows, Linux e macOS).
+ 
+**Preparação**
+ 
+1. Ligue o servidor com uma pasta de dados vazia e, no terminal dele, rode `add-member Teste`.
+2. Rode `backup-client login --server http://<endereço>:8080 --credential <ID:chave>` com a credencial mostrada.
+3. Crie uma pasta `origem/` com: um arquivo de texto, um arquivo vazio, uma subpasta com um arquivo, um arquivo com acento e espaço no nome (`relatório final.txt`) e um arquivo grande (algumas centenas de MB).
+**Roteiro**
+ 
+| # | O que fazer | O que esperar |
+|---|---|---|
+| 1 | `backup-client backup --path origem --label primeiro` | Imprime `snapshot snap_1 created` |
+| 2 | Repetir o mesmo comando, sem mudar nada | Imprime `snap_2`; a quantidade de arquivos na pasta `blobs/` do membro, no servidor, **não aumenta** |
+| 3 | Alterar um arquivo pequeno e repetir o backup | Imprime `snap_3`; aparece **um** blob novo |
+| 4 | `backup-client list`, depois `list --name origem` e `list --name outra` | O primeiro e o segundo mostram 3 linhas, mais novo primeiro, com o rótulo `primeiro` em `snap_1`; o terceiro não mostra nenhuma |
+| 5 | `backup-client restore --snapshot snap_1 --to restaurado` e comparar com a `origem` original (`diff -r` no Linux e no macOS, `fc` ou outro comparador no Windows) | A pasta é idêntica ao estado de `snap_1`; as datas de modificação foram preservadas |
+| 6 | Restaurar de novo na mesma pasta, depois de alterar um arquivo restaurado e de criar um arquivo extra nela | O arquivo alterado volta ao conteúdo do retrato; o arquivo extra **continua lá** |
+| 7 | `backup-client delete --snapshot snap_2`, depois `list` e `restore --snapshot snap_2 --to x` | O `list` não mostra mais `snap_2`; o `restore` mostra `snapshot snap_2 not found` |
+| 8 | Rodar `login` com uma chave alterada e depois `list` | Mostra `the server did not accept your credential: run backup-client login again` |
+| 9 | Desligar o servidor e rodar `list` | Mostra `cannot reach the server at ...` |
+| 10 | Durante o backup do arquivo grande, apertar `Ctrl+C` | Mostra `interrupted`, termina com código `1` e **nenhum retrato novo** aparece no `list` |
+| 11 | `backup-client backup origem` (sem `--path`) e `backup-client backup --path origem extra` | Mostram `unexpected argument ...` e terminam com código `1`, sem enviar nada |
+| 12 | `backup-client backup` (sem nenhum parâmetro) | Mostra `missing required option --path` e termina com código `1` |
