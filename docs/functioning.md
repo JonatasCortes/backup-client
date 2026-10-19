@@ -67,11 +67,12 @@ O `backup-client` é um programa de linha de comando. Ele guarda a configuraçã
 | Comando | O que faz |
 |---|---|
 | `backup-client login --server http://host:8080 --credential <ID:chave>` | Guarda o endereço do servidor e a credencial. É feito uma vez |
-| `backup-client backup <pasta> [--name <nome>] [--label <texto>]` | Faz o backup da pasta e imprime o ID do retrato criado |
-| `backup-client list [--folder <nome>]` | Lista os retratos (mais recentes primeiro), com filtro opcional por pasta |
-| `backup-client restore <snapshot_id> --to <pasta>` | Restaura o retrato dentro da pasta de destino |
-| `backup-client delete <snapshot_id>` | Apaga o retrato |
+| `backup-client backup --path <pasta> [--name <nome>] [--label <texto>]` | Faz o backup da pasta e imprime o ID do retrato criado |
+| `backup-client list [--name <nome>]` | Lista os retratos (mais recentes primeiro), com filtro opcional pelo nome da pasta do retrato |
+| `backup-client restore --snapshot <snapshot_id> --to <pasta>` | Restaura o retrato dentro da pasta de destino |
+| `backup-client delete --snapshot <snapshot_id>` | Apaga o retrato |
  
+* Todos os parâmetros têm nome (`--opção valor`, ou `--opção=valor`), podem vir em qualquer ordem, e nenhum comando aceita argumentos soltos. `backup-client <comando> --help` mostra os parâmetros do comando.
 * Em caso de erro, o cliente imprime uma mensagem clara e termina com status diferente de zero.
 * O cliente nunca mostra a sua chave na tela.
 ### `login`
@@ -80,8 +81,8 @@ O `backup-client` é um programa de linha de comando. Ele guarda a configuraçã
 * Rodar `login` de novo **substitui** o que estava guardado. É assim que você troca de servidor ou de credencial.
 ### `backup`
  
-* Sem `--name`, o nome da pasta do retrato é o nome da própria pasta (`~/Projetos_Faculdade` vira `Projetos_Faculdade`). Use `--name` quando esse nome não for válido ou quando duas pastas tiverem o mesmo nome.
-* O nome da pasta do retrato (do `--name` ou da própria pasta) precisa ter de 1 a 64 caracteres, sem quebra de linha e sem espaço no começo ou no fim. O rótulo (`--label`) é opcional e tem até 100 caracteres, sem quebra de linha.
+* Sem `--name`, o nome da pasta do retrato é o nome da pasta indicada em `--path` (`--path ~/Projetos_Faculdade` vira `Projetos_Faculdade`; `--path .` usa o nome da pasta atual). Use `--name` quando esse nome não for válido, quando duas pastas tiverem o mesmo nome ou quando não houver nome (como na raiz do disco).
+* O nome da pasta do retrato (do `--name` ou derivado de `--path`) precisa ter de 1 a 64 caracteres, sem quebra de linha e sem espaço no começo ou no fim. O rótulo (`--label`) é opcional e tem até 100 caracteres, sem quebra de linha.
 * Para proteger várias pastas, basta rodar `backup` uma vez para cada uma.
 * Entram no retrato só os **arquivos comuns**. O cliente avisa quando pula algo que não faz parte do retrato (links simbólicos e outros arquivos que não são comuns). Pastas vazias e permissões não são guardadas.
 * Se um arquivo tiver um nome que o protocolo não aceita (por exemplo, com `\` em Linux, ou com caracteres de controle), o cliente **não envia nada** e diz qual arquivo é o problema.
@@ -90,16 +91,16 @@ O `backup-client` é um programa de linha de comando. Ele guarda a configuraçã
 ### `list`
  
 * Mostra uma linha por retrato, do mais novo para o mais antigo: o ID, o nome da pasta, a data de criação (**em UTC**, a hora do relógio do servidor), a quantidade de arquivos e, se houver, o rótulo.
-* Com `--folder`, mostra só os retratos da pasta de **nome exatamente igual** (maiúsculas e minúsculas contam).
+* Com `--name`, mostra só os retratos cujo nome de pasta é **exatamente igual** ao informado (maiúsculas e minúsculas contam).
 ### `restore`
  
-* Recria os arquivos do retrato dentro da pasta de destino (`--to`), que é criada se não existir.
+* Escolhe o retrato com `--snapshot` e recria os arquivos dele dentro da pasta de destino (`--to`), que é criada se não existir.
 * Antes de baixar qualquer arquivo, o cliente confere se **todos** os caminhos do retrato são seguros. Se algum for suspeito (absoluto ou com `..`), ele para sem gravar nada.
 * Cada arquivo é conferido (hash e tamanho) antes de ser gravado no lugar final, e a data de modificação original é restaurada. As permissões originais não são guardadas.
 * Veja o aviso sobre sobrescrever arquivos na seção [Restauração](#restauração).
 ### `delete`
  
-* Apaga o retrato pelo ID. Só o **registro** é apagado: os arquivos continuam guardados no servidor (veja [Limitações](#limitações-do-mvp)).
+* Apaga o retrato cujo ID foi informado em `--snapshot`. Só o **registro** é apagado: os arquivos continuam guardados no servidor (veja [Limitações](#limitações-do-mvp)).
 ---
  
 ## Exemplo do começo ao fim
@@ -113,14 +114,14 @@ Send it to the member.
  
 # Computador da Ana
 $ backup-client login --server http://192.168.0.10:8080 --credential m_3f9a1c7e5b2d4a60:b3f1c2d4e5f60718293a4b5c6d7e8f90
-$ backup-client backup ~/Projetos_Faculdade --label "Entrega parcial"
+$ backup-client backup --path ~/Projetos_Faculdade --label "Entrega parcial"
 snapshot snap_1 created
-$ backup-client backup ~/Fotos
+$ backup-client backup --path ~/Fotos
 snapshot snap_2 created
 $ backup-client list
 snap_2  Fotos               2026-10-15 11:40  120 files
 snap_1  Projetos_Faculdade  2026-10-15 11:35  3 files   Entrega parcial
-$ backup-client restore snap_1 --to ~/restaurado
+$ backup-client restore --snapshot snap_1 --to ~/restaurado
 ```
  
 ---
@@ -130,47 +131,47 @@ $ backup-client restore snap_1 --to ~/restaurado
 ```mermaid
 flowchart TD
     START(["💻 Iniciar backup"])
-
+ 
     subgraph P1["① PROPOSTA DO BACKUP"]
         direction TB
         A["💻 Percorrer a pasta e calcular<br/>o hash de cada arquivo"]
         B["📤 Enviar hashes ao servidor<br/>POST /v1/backup/propose"]
         C["🗄️ Identificar os blobs ausentes"]
         D["📥 Retornar lista dos hashes ausentes"]
-
+ 
         A --> B --> C --> D
     end
-
+ 
     subgraph P2["② ENVIO DOS BLOBS AUSENTES"]
         direction TB
         E{"Existem blobs<br/>pendentes de envio?"}
         E_SIM(["SIM"])
         E_NAO(["NÃO"])
-
+ 
         F["💻 Enviar próximo blob<br/>PUT /v1/blobs/{hash}"]
         G["🗄️ Recalcular o hash<br/>e conferir a integridade"]
         H(["✅ 201 Created<br/>Blob armazenado"])
-
+ 
         E --> E_SIM
         E --> E_NAO
         E_SIM --> F
         F --> G --> H
         H --> E
     end
-
+ 
     subgraph P3["③ CRIAÇÃO DO RETRATO"]
         direction TB
         I["💻 Enviar lista de arquivos<br/>POST /v1/snapshots"]
         J["🗄️ Verificar se todos<br/>os blobs existem"]
         K(["✅ 201 Created<br/>Retornar ID do retrato"])
-
+ 
         I --> J --> K
     end
-
+ 
     START --> A
     D --> E
     E_NAO --> I
-
+ 
     classDef client fill:#BFDBFE,stroke:#1D4ED8,color:#000,stroke-width:2px
     classDef server fill:#E9D5FF,stroke:#7E22CE,color:#000,stroke-width:2px
     classDef decision fill:#FDE68A,stroke:#B45309,color:#000,stroke-width:2px
@@ -178,7 +179,7 @@ flowchart TD
     classDef no fill:#FECACA,stroke:#DC2626,color:#000,stroke-width:2px
     classDef success fill:#BBF7D0,stroke:#15803D,color:#000,stroke-width:2px
     classDef start fill:#DBEAFE,stroke:#2563EB,color:#000,stroke-width:2px
-
+ 
     class START start
     class A,B,F,I client
     class C,D,G,J server
@@ -186,11 +187,11 @@ flowchart TD
     class E_SIM yes
     class E_NAO no
     class H,K success
-
+ 
     style P1 fill:#EFF6FF,stroke:#60A5FA,stroke-width:2px,color:#000
     style P2 fill:#F5F3FF,stroke:#A78BFA,stroke-width:2px,color:#000
     style P3 fill:#F0FDF4,stroke:#4ADE80,stroke-width:2px,color:#000
-
+ 
     linkStyle default stroke:#64748B,stroke-width:2px
 ```
  
@@ -198,7 +199,6 @@ flowchart TD
 2. O cliente envia só os blobs que faltam, um de cada vez. Para cada um, o servidor calcula o hash de novo e recusa se não bater com o informado, o que protege contra dados corrompidos no caminho.
 3. O cliente envia a lista de arquivos da pasta. O servidor confere se todos os blobs existem e cria o retrato.
 Se a conexão cair no meio, **nenhum retrato novo aparece** e os anteriores continuam intactos. Os arquivos que já tinham sido enviados ficam no servidor, então rodar o backup de novo **não** os reenvia.
- 
 ---
  
 ## Como o conteúdo é guardado
@@ -259,6 +259,11 @@ O cliente sempre termina com status diferente de zero e uma mensagem. As mais co
 | `the server is missing files that were just uploaded: run the backup again` | O servidor perdeu algo que acabou de receber | Rode o backup de novo |
 | `snapshot <id> not found` | O retrato não existe (ou é de outro membro) | Confira o ID com `list` |
 | `the server failed: look at the server terminal` | Erro inesperado no servidor | Avise o anfitrião |
+| `missing required option --path` | Faltou um parâmetro obrigatório (o nome da opção aparece na mensagem) | Rode o comando com `--help` e informe a opção |
+| `unexpected argument "<arg>": run backup-client <command> --help` | Foi escrito algo sem o nome do parâmetro (por exemplo, `backup minha-pasta`) | Escreva o parâmetro com nome (`backup --path minha-pasta`) |
+| `cannot derive a folder name from <path>: use --name` | A pasta indicada em `--path` não tem nome (como a raiz do disco) | Use `--name` |
+| `invalid snapshot id <id>: use an ID shown by backup-client list` | O ID digitado não tem o formato `snap_` seguido de um número | Copie o ID mostrado pelo `list` |
+| `invalid response from the server: file <caminho> has no Content-Length` | O servidor respondeu fora do combinado (ou há um proxy no caminho) | Avise o anfitrião |
 | `interrupted` | Você apertou `Ctrl+C` | Rode o comando de novo |
  
 ---
