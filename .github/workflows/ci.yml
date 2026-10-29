@@ -20,6 +20,18 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Debug Go environment
+        shell: bash
+        run: |
+          echo "Operating system: $RUNNER_OS"
+          go version
+          go env GOROOT GOTOOLCHAIN
+          echo "Commit:"
+          git rev-parse HEAD
+          echo "Changed or untracked files:"
+          git status --short
+          echo "Go files reported by gofmt:"
+          gofmt -l .
       - name: gofmt
         shell: bash
         run: |
