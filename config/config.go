@@ -3,8 +3,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type Config struct {
@@ -22,7 +24,33 @@ func DefaultDir() (string, error) {
 	return filepath.Join(base, "backup-client"), nil
 }
 
-func ParseServer(raw string) (string, error)
+func ParseServer(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+
+	if strings.ContainsAny(raw, "?#") {
+		return "", errors.New("invalid server address: it must not have parameters (?...) or an anchor (#...)")
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", errors.New("invalid server address: use the form http://host:port")
+	}
+
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", errors.New("invalid server address: the scheme must be http or https")
+	}
+	if u.Opaque != "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("invalid server address: it needs a host and, optionally, a numeric port, such as http://host:8080")
+	}
+	if u.User != nil {
+		return "", errors.New("invalid server address: it must not have a user or password")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", errors.New("invalid server address: it must not have a path")
+	}
+
+	return u.Scheme + "://" + u.Host, nil
+}
 func ParseCredential(raw string) (id, key string, err error)
 
 type Store struct { /* the folder */
