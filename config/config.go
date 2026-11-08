@@ -51,7 +51,40 @@ func ParseServer(raw string) (string, error) {
 
 	return u.Scheme + "://" + u.Host, nil
 }
-func ParseCredential(raw string) (id, key string, err error)
+
+
+func ParseCredential(raw string) (id, key string, err error) {
+	raw = strings.TrimSpace(raw)
+ 
+	if strings.Count(raw, ":") != 1 {
+		return "", "", errors.New("invalid credential: use the form ID:key, with exactly one colon")
+	}
+	id, key, _ = strings.Cut(raw, ":")
+ 
+	hexID, ok := strings.CutPrefix(id, "m_")
+	if !ok || !isLowerHex(hexID, 16) {
+		return "", "", errors.New("invalid credential: the ID must be m_ followed by 16 lower case hexadecimal digits")
+	}
+	if !isLowerHex(key, 32) {
+		return "", "", errors.New("invalid credential: the key must have 32 lower case hexadecimal digits")
+	}
+ 
+	return id, key, nil
+}
+ 
+func isLowerHex(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 
 type Store struct { /* the folder */
 }
