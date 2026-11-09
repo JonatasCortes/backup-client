@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -52,15 +53,14 @@ func ParseServer(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
-
 func ParseCredential(raw string) (id, key string, err error) {
 	raw = strings.TrimSpace(raw)
- 
+
 	if strings.Count(raw, ":") != 1 {
 		return "", "", errors.New("invalid credential: use the form ID:key, with exactly one colon")
 	}
 	id, key, _ = strings.Cut(raw, ":")
- 
+
 	hexID, ok := strings.CutPrefix(id, "m_")
 	if !ok || !isLowerHex(hexID, 16) {
 		return "", "", errors.New("invalid credential: the ID must be m_ followed by 16 lower case hexadecimal digits")
@@ -68,10 +68,10 @@ func ParseCredential(raw string) (id, key string, err error) {
 	if !isLowerHex(key, 32) {
 		return "", "", errors.New("invalid credential: the key must have 32 lower case hexadecimal digits")
 	}
- 
+
 	return id, key, nil
 }
- 
+
 func isLowerHex(s string, n int) bool {
 	if len(s) != n {
 		return false
@@ -85,10 +85,54 @@ func isLowerHex(s string, n int) bool {
 	return true
 }
 
-
-type Store struct { /* the folder */
+type Store struct {
+	dir string
 }
 
-func NewStore(dir string) *Store
+func NewStore(dir string) *Store {
+	return &Store{dir: dir}
+}
+
+func (s *Store) path() string {
+	return filepath.Join(s.dir, "config.json")
+}
+
+func (s *Store) Save(c Config) error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding config: %w", err)
+	}
+	data = append(data, '\n')
+
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return fmt.Errorf("creating config folder: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(s.dir, "config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("creating temporary config file: %w", err)
+	}
+	tmpName := tmp.Name()
+
+	if err := writeAndClose(tmp, data); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("writing temporary config file: %w", err)
+	}
+	if err := os.Rename(tmpName, s.path()); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("replacing config file: %w", err)
+	}
+	return nil
+}
+
+func writeAndClose(f *os.File, data []byte) error {
+	_, err := f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
 func (s *Store) Load() (Config, error)
-func (s *Store) Save(c Config) error

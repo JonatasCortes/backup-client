@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -180,4 +181,98 @@ func TestParseCredentialErrorsDoNotLeakInput(t *testing.T) {
 			}
 		}
 	}
+}
+
+func leftoverTempFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "config-*.tmp"))
+	if err != nil {
+		t.Fatalf("Glob error = %v", err)
+	}
+	return files
+}
+
+func TestStoreSave(t *testing.T) {
+	// The folder does not exist yet: Save must create it.
+	dir := filepath.Join(t.TempDir(), "sub", "backup-client")
+	want := Config{Server: "http://localhost:8080", Credential: testID + ":" + testKey}
+
+	if err := NewStore(dir).Save(want); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("reading config.json: %v", err)
+	}
+	if !strings.Contains(string(data), "\n  \"server\"") {
+		t.Errorf("config.json is not indented with 2 spaces:\n%s", data)
+	}
+	var got Config
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("config.json is not valid JSON: %v", err)
+	}
+	if got != want {
+		t.Errorf("config.json = %+v, want %+v", got, want)
+	}
+	if files := leftoverTempFiles(t, dir); len(files) != 0 {
+		t.Errorf("Save left temporary files: %v", files)
+	}
+}
+
+func TestStoreSaveReplacesExistingFile(t *testing.T) {
+	// On Windows, renaming over an existing file is the step most likely to fail.
+	dir := t.TempDir()
+	store := NewStore(dir)
+	first := Config{Server: "http://first:1", Credential: testID + ":" + testKey}
+	second := Config{Server: "https://second:2", Credential: testID + ":" + testKey}
+
+	for _, c := range []Config{first, second} {
+		if err := store.Save(c); err != nil {
+			t.Fatalf("Save(%+v) error = %v", c, err)
+		}
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("reading config.json: %v", err)
+	}
+	var got Config
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("config.json is not valid JSON: %v", err)
+	}
+	if got != second {
+		t.Errorf("config.json = %+v, want %+v", got, second)
+	}
+	if files := leftoverTempFiles(t, dir); len(files) != 0 {
+		t.Errorf("Save left temporary files: %v", files)
+	}
+}
+
+func TestStoreSaveFailures(t *testing.T) {
+	cfg := Config{Server: "http://localhost:8080", Credential: testID + ":" + testKey}
+
+	t.Run("folder is a regular file", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "not-a-folder")
+		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := NewStore(file).Save(cfg); err == nil {
+			t.Error("Save() error = nil, want an error")
+		}
+	})
+
+	t.Run("config.json is a folder", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "config.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := NewStore(dir).Save(cfg); err == nil {
+			t.Error("Save() error = nil, want an error")
+		}
+		// The rename failed, so Save must have removed its temporary file.
+		if files := leftoverTempFiles(t, dir); len(files) != 0 {
+			t.Errorf("Save left temporary files after failing: %v", files)
+		}
+	})
 }
