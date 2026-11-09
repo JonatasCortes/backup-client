@@ -276,3 +276,76 @@ func TestStoreSaveFailures(t *testing.T) {
 		}
 	})
 }
+
+func writeRawConfig(t *testing.T, dir, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStoreLoadNotLoggedIn(t *testing.T) {
+	// Neither the file nor the folder exist.
+	store := NewStore(filepath.Join(t.TempDir(), "missing"))
+	if _, err := store.Load(); !errors.Is(err, ErrNotLoggedIn) {
+		t.Errorf("Load() error = %v, want ErrNotLoggedIn", err)
+	}
+}
+
+func TestStoreLoadAcceptsFixableFiles(t *testing.T) {
+	want := Config{Server: "http://localhost:8080", Credential: testID + ":" + testKey}
+	body := `{"server": "http://localhost:8080/", "credential": "  ` + testID + ":" + testKey + `\n"}`
+
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{"spaces in the values", body},
+		{"byte order mark", "\xef\xbb\xbf" + body},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeRawConfig(t, dir, tt.content)
+			got, err := NewStore(dir).Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if got != want {
+				t.Errorf("Load() = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestStoreLoadInvalidFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{"broken JSON", `{"server": "http://localhost:8080", "credential": "` + testKey},
+		{"no fields", `{}`},
+		{"invalid server", `{"server": "localhost", "credential": "` + testID + ":" + testKey + `"}`},
+		{"invalid credential", `{"server": "http://localhost:8080", "credential": "` + testID + ":" + testKey[:31] + `"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeRawConfig(t, dir, tt.content)
+
+			_, err := NewStore(dir).Load()
+			if err == nil {
+				t.Fatal("Load() error = nil, want an error")
+			}
+			if errors.Is(err, ErrNotLoggedIn) {
+				t.Error("Load() error is ErrNotLoggedIn, want an error about the broken file")
+			}
+			if !strings.Contains(err.Error(), "run backup-client login again") {
+				t.Errorf("Load() error does not tell the user to log in again: %q", err.Error())
+			}
+			if strings.Contains(err.Error(), testKey) {
+				t.Errorf("Load() error leaks the key: %q", err.Error())
+			}
+		})
+	}
+}

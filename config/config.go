@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,4 +136,31 @@ func writeAndClose(f *os.File, data []byte) error {
 	}
 	return err
 }
-func (s *Store) Load() (Config, error)
+
+func (s *Store) Load() (Config, error) {
+	data, err := os.ReadFile(s.path())
+	if errors.Is(err, os.ErrNotExist) {
+		return Config{}, ErrNotLoggedIn
+	}
+	if err != nil {
+		return Config{}, fmt.Errorf("reading config file: %w", err)
+	}
+
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+
+	var c Config
+	if err := json.Unmarshal(data, &c); err != nil {
+		return Config{}, errors.New("config file is not valid JSON: run backup-client login again")
+	}
+
+	server, err := ParseServer(c.Server)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid server in the config file: %w: run backup-client login again", err)
+	}
+	id, key, err := ParseCredential(c.Credential)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid credential in the config file: %w: run backup-client login again", err)
+	}
+
+	return Config{Server: server, Credential: id + ":" + key}, nil
+}
