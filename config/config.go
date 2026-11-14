@@ -11,13 +11,16 @@ import (
 	"strings"
 )
 
+// Config holds the saved connection data of the client.
 type Config struct {
 	Server     string `json:"server"`
 	Credential string `json:"credential"`
 }
 
+// ErrNotLoggedIn is returned when there is no saved configuration.
 var ErrNotLoggedIn = errors.New("not logged in: run backup-client login first")
 
+// DefaultDir returns the folder where the client keeps config.json, without creating it.
 func DefaultDir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
@@ -26,6 +29,7 @@ func DefaultDir() (string, error) {
 	return filepath.Join(base, "backup-client"), nil
 }
 
+// ParseServer validates a server address and returns it as scheme://host[:port].
 func ParseServer(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 
@@ -33,6 +37,7 @@ func ParseServer(raw string) (string, error) {
 		return "", errors.New("invalid server address: it must not have parameters (?...) or an anchor (#...)")
 	}
 
+	// The error of url.Parse is dropped on purpose: it quotes the typed address.
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", errors.New("invalid server address: use the form http://host:port")
@@ -54,6 +59,7 @@ func ParseServer(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
+// ParseCredential validates an ID:key credential and returns its two parts.
 func ParseCredential(raw string) (id, key string, err error) {
 	raw = strings.TrimSpace(raw)
 
@@ -86,10 +92,12 @@ func isLowerHex(s string, n int) bool {
 	return true
 }
 
+// Store reads and writes the config.json file of a folder.
 type Store struct {
 	dir string
 }
 
+// NewStore returns a Store that keeps config.json inside dir.
 func NewStore(dir string) *Store {
 	return &Store{dir: dir}
 }
@@ -98,6 +106,7 @@ func (s *Store) path() string {
 	return filepath.Join(s.dir, "config.json")
 }
 
+// Save writes the configuration atomically, so a failure never corrupts the existing file.
 func (s *Store) Save(c Config) error {
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
@@ -137,6 +146,7 @@ func writeAndClose(f *os.File, data []byte) error {
 	return err
 }
 
+// Load reads and validates the saved configuration, returning ErrNotLoggedIn when there is none.
 func (s *Store) Load() (Config, error) {
 	data, err := os.ReadFile(s.path())
 	if errors.Is(err, os.ErrNotExist) {
@@ -146,8 +156,10 @@ func (s *Store) Load() (Config, error) {
 		return Config{}, fmt.Errorf("reading config file: %w", err)
 	}
 
+	// Some Windows editors add a UTF-8 BOM, which the JSON decoder rejects.
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 
+	// The decoder error is not wrapped on purpose: it may quote part of the file, which holds the credential.
 	var c Config
 	if err := json.Unmarshal(data, &c); err != nil {
 		return Config{}, errors.New("config file is not valid JSON: run backup-client login again")
