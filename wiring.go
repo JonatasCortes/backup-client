@@ -33,7 +33,11 @@ func defaultHandlers() map[string]handler {
 		},
 
 		"list": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return errors.New("list is not implemented yet")
+			client, err := loadClient()
+			if err != nil {
+				return err
+			}
+			return commands.List(ctx, args, stdout, client)
 		},
 
 		"restore": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
