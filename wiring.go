@@ -1,11 +1,12 @@
 package main
 
 import (
+	"backup-client/commands"
+	"backup-client/config"
+	"backup-client/httpclient"
 	"context"
 	"errors"
 	"io"
-
-	"backup-client/httpclient"
 )
 
 // loadClient reads the configuration and returns a ready-to-use HTTP client.
@@ -20,7 +21,11 @@ func loadClient() (*httpclient.Client, error) {
 func defaultHandlers() map[string]handler {
 	return map[string]handler{
 		"login": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return errors.New("login is not implemented yet")
+			dir, err := config.DefaultDir()
+			if err != nil {
+				return err
+			}
+			return commands.Login(args, stdout, config.NewStore(dir))
 		},
 
 		"backup": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -28,7 +33,11 @@ func defaultHandlers() map[string]handler {
 		},
 
 		"list": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return errors.New("list is not implemented yet")
+			client, err := loadClient()
+			if err != nil {
+				return err
+			}
+			return commands.List(ctx, args, stdout, client)
 		},
 
 		"restore": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
