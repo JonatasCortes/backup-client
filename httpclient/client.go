@@ -214,6 +214,11 @@ func (c *Client) PutBlob(ctx context.Context, hash string, r io.Reader, size int
 	if err != nil {
 		return err
 	}
+
+	if size == 0 {
+		req.Body = http.NoBody
+		req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+	}
 	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
 
