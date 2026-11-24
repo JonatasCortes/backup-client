@@ -205,47 +205,34 @@ func checkStatus(resp *http.Response, want int) error {
 	return &APIError{Status: resp.StatusCode, Code: body.Error}
 }
 
-//PutBlob uploads a single blob stream to the server. The hash must be a 64-char lowercase hex SHA-256 string. size is the exact byte length to be read from r.
-//Note: PutBlob does NOT close the io.Reader. Closing the underlying data source is the sole responsibility of the caller.
+// PutBlob uploads the blob content read from r to the server. It does not
+// close r: that is the caller's responsibility.
 func (c *Client) PutBlob(ctx context.Context, hash string, r io.Reader, size int64) error {
-	
-	//faço o caminho url
 	path := "/v1/blobs/" + url.PathEscape(hash)
 
-	//usar requisição HTTP
 	req, err := c.newRequest(ctx, http.MethodPut, path, nil, r)
-
 	if err != nil {
-    	return err
+		return err
 	}
-
 	req.ContentLength = size
-
-	//tipo do conteúdo
 	req.Header.Set("Content-Type", "application/octet-stream")
 
-	//envio da requisição
 	resp, err := c.do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	
-	//resposta
-	if err := checkStatus(resp, http.StatusCreated); err != nil {
-		return err
-	}
 
-	return nil
+	return checkStatus(resp, http.StatusCreated)
 }
 
-// GetBlob downloads a blob stream from the server. On success (HTTP 200), it returns the response body stream and the expected Content-Length size.
-// The caller MUST close the returned body when done reading.
+// GetBlob downloads a blob stream from the server. On success (HTTP 200) it
+// returns the response body and the Content-Length. The caller MUST close
+// the returned body when done reading.
 func (c *Client) GetBlob(ctx context.Context, hash string) (body io.ReadCloser, size int64, err error) {
-
 	path := "/v1/blobs/" + url.PathEscape(hash)
 
-	req, err := c.newRequest(ctx, "GET", path, nil, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil, nil)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -255,9 +242,9 @@ func (c *Client) GetBlob(ctx context.Context, hash string) (body io.ReadCloser, 
 		return nil, 0, err
 	}
 
-	if resp.StatusCode != http.StatusOK {
+	if err := checkStatus(resp, http.StatusOK); err != nil {
 		resp.Body.Close()
-		return nil, 0, checkStatus(resp, http.StatusOK)
+		return nil, 0, err
 	}
 
 	if resp.ContentLength < 0 {
