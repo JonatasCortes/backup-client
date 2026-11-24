@@ -204,3 +204,58 @@ func checkStatus(resp *http.Response, want int) error {
 	}
 	return &APIError{Status: resp.StatusCode, Code: body.Error}
 }
+
+// PutBlob uploads the blob content read from r to the server. It does not
+// close r: that is the caller's responsibility.
+func (c *Client) PutBlob(ctx context.Context, hash string, r io.Reader, size int64) error {
+	path := "/v1/blobs/" + url.PathEscape(hash)
+
+	req, err := c.newRequest(ctx, http.MethodPut, path, nil, r)
+	if err != nil {
+		return err
+	}
+
+	if size == 0 {
+		req.Body = http.NoBody
+		req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", "application/octet-stream")
+
+	resp, err := c.do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	return checkStatus(resp, http.StatusCreated)
+}
+
+// GetBlob downloads a blob stream from the server. On success (HTTP 200) it
+// returns the response body and the Content-Length. The caller MUST close
+// the returned body when done reading.
+func (c *Client) GetBlob(ctx context.Context, hash string) (body io.ReadCloser, size int64, err error) {
+	path := "/v1/blobs/" + url.PathEscape(hash)
+
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if err := checkStatus(resp, http.StatusOK); err != nil {
+		resp.Body.Close()
+		return nil, 0, err
+	}
+
+	if resp.ContentLength < 0 {
+		resp.Body.Close()
+		return nil, 0, fmt.Errorf("invalid response from server: missing Content-Length header")
+	}
+
+	return resp.Body, resp.ContentLength, nil
+}

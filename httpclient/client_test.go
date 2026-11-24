@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -536,4 +540,338 @@ func TestCancelledContext(t *testing.T) {
 			wantNoSecrets(t, err)
 		})
 	}
+}
+
+func TestPutBlob(t *testing.T) {
+	const hash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+	const emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+	t.Run("uploads a blob", func(t *testing.T) {
+		c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut || r.URL.Path != "/v1/blobs/"+hash {
+				t.Errorf("request = %s %s, want PUT /v1/blobs/%s", r.Method, r.URL.Path, hash)
+			}
+			if r.Header.Get("Authorization") != "Member "+testCredential {
+				t.Error("unexpected Authorization header")
+			}
+			if got := r.Header.Get("Content-Type"); got != "application/octet-stream" {
+				t.Errorf("Content-Type = %q, want application/octet-stream", got)
+			}
+			if r.ContentLength != 5 {
+				t.Errorf("ContentLength = %d, want 5", r.ContentLength)
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("reading request body: %v", err)
+			}
+			if string(body) != "hello" {
+				t.Errorf("body = %q, want %q", body, "hello")
+			}
+			w.WriteHeader(http.StatusCreated)
+		}))
+
+		if err := c.PutBlob(context.Background(), hash, strings.NewReader("hello"), 5); err != nil {
+			t.Fatalf("PutBlob() error = %v, want nil", err)
+		}
+	})
+
+	t.Run("uploads an empty file", func(t *testing.T) {
+		f, err := os.Create(filepath.Join(t.TempDir(), "empty"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+
+		c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut || r.URL.Path != "/v1/blobs/"+emptyHash {
+				t.Errorf("request = %s %s, want PUT /v1/blobs/%s", r.Method, r.URL.Path, emptyHash)
+			}
+			if r.ContentLength != 0 {
+				t.Errorf("ContentLength = %d, want 0", r.ContentLength)
+			}
+			if len(r.TransferEncoding) != 0 {
+				t.Errorf("TransferEncoding = %v, want none (body must not be chunked)", r.TransferEncoding)
+			}
+			if body, _ := io.ReadAll(r.Body); len(body) != 0 {
+				t.Errorf("body has %d bytes, want 0", len(body))
+			}
+			w.WriteHeader(http.StatusCreated)
+		}))
+
+		if err := c.PutBlob(context.Background(), emptyHash, f, 0); err != nil {
+			t.Fatalf("PutBlob() error = %v, want nil", err)
+		}
+	})
+
+	errorTests := []struct {
+		name   string
+		status int
+		body   string
+		code   string
+	}{
+		{"invalid hash", http.StatusBadRequest, `{"error":"INVALID_HASH","message":"hash mismatch"}`, "INVALID_HASH"},
+		{"unauthorized", http.StatusUnauthorized, `{"error":"UNAUTHORIZED","message":"unauthorized"}`, "UNAUTHORIZED"},
+	}
+	for _, tt := range errorTests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				w.Write([]byte(tt.body))
+			}))
+
+			err := c.PutBlob(context.Background(), hash, strings.NewReader("hello"), 5)
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("PutBlob() error = %v, want *APIError", err)
+			}
+			if string(apiErr.Code) != tt.code {
+				t.Errorf("Code = %q, want %q", apiErr.Code, tt.code)
+			}
+		})
+	}
+
+	t.Run("canceled while sending", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		pr, pw := io.Pipe()
+		t.Cleanup(func() {
+			pr.Close()
+			pw.Close()
+		})
+		go pw.Write([]byte("hel"))
+
+		received := make(chan struct{})
+		c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			buf := make([]byte, 3)
+			if _, err := io.ReadFull(r.Body, buf); err == nil {
+				close(received)
+			}
+			io.Copy(io.Discard, r.Body)
+		}))
+		go func() {
+			select {
+			case <-received:
+				cancel()
+				pw.CloseWithError(ctx.Err())
+			case <-ctx.Done():
+			}
+		}()
+
+		done := make(chan error, 1)
+		go func() { done <- c.PutBlob(ctx, hash, pr, 5) }()
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("PutBlob() error = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("PutBlob did not return after the context was canceled")
+		}
+	})
+
+	t.Run("errors do not leak the credential", func(t *testing.T) {
+		key := strings.Split(testCredential, ":")[1]
+		tests := []struct {
+			name        string
+			handler     http.HandlerFunc
+			closeServer bool
+		}{
+			{"unauthorized", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				w.Write([]byte(`{"error":"UNAUTHORIZED","message":"unauthorized"}`))
+			}, false},
+			{"invalid hash", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"INVALID_HASH","message":"hash mismatch"}`))
+			}, false},
+			{"response outside the protocol", func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+			}, false},
+			{"server unreachable", func(w http.ResponseWriter, r *http.Request) {}, true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				c, srv := newTestClient(t, tt.handler)
+				if tt.closeServer {
+					srv.Close()
+				}
+				err := c.PutBlob(context.Background(), hash, strings.NewReader("hello"), 5)
+				if err == nil {
+					t.Fatal("PutBlob() error = nil, want an error")
+				}
+
+				if strings.Contains(err.Error(), testCredential) || strings.Contains(err.Error(), key) {
+					t.Error("error message leaks the credential")
+				}
+			})
+		}
+	})
+}
+
+func TestGetBlob(t *testing.T) {
+	const hash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" // SHA-256 of "hello"
+
+	t.Run("downloads a blob", func(t *testing.T) {
+		c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/v1/blobs/"+hash {
+				t.Errorf("request = %s %s, want GET /v1/blobs/%s", r.Method, r.URL.Path, hash)
+			}
+			if r.Header.Get("Authorization") != "Member "+testCredential {
+				t.Error("unexpected Authorization header")
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", "5")
+			w.Write([]byte("hello"))
+		}))
+
+		body, size, err := c.GetBlob(context.Background(), hash)
+		if err != nil {
+			t.Fatalf("GetBlob() error = %v, want nil", err)
+		}
+		defer body.Close()
+		if size != 5 {
+			t.Errorf("size = %d, want 5", size)
+		}
+		data, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatalf("reading body: %v", err)
+		}
+		if string(data) != "hello" {
+			t.Errorf("body = %q, want %q", data, "hello")
+		}
+	})
+
+	t.Run("response without Content-Length", func(t *testing.T) {
+		// Flushing before writing makes the server answer in chunks, with no
+		// Content-Length header.
+		c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			w.Write([]byte("hello"))
+		}))
+
+		body, size, err := c.GetBlob(context.Background(), hash)
+		if err == nil {
+			body.Close()
+			t.Fatal("GetBlob() error = nil, want an error about Content-Length")
+		}
+		if !strings.Contains(err.Error(), "Content-Length") {
+			t.Errorf("error = %v, want it to mention Content-Length", err)
+		}
+		if body != nil || size != 0 {
+			t.Errorf("got body = %v, size = %d, want nil and 0 on error", body, size)
+		}
+	})
+
+	t.Run("blob not found", func(t *testing.T) {
+		c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":"NOT_FOUND","message":"resource not found"}`))
+		}))
+
+		_, _, err := c.GetBlob(context.Background(), hash)
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("GetBlob() error = %v, want *APIError", err)
+		}
+		if string(apiErr.Code) != "NOT_FOUND" {
+			t.Errorf("Code = %q, want NOT_FOUND", apiErr.Code)
+		}
+	})
+
+	t.Run("canceled before the request", func(t *testing.T) {
+		var hits atomic.Int32
+		c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+		}))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, _, err := c.GetBlob(ctx, hash)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("GetBlob() error = %v, want context.Canceled", err)
+		}
+		if hits.Load() != 0 {
+			t.Error("a request reached the server even though the context was already canceled")
+		}
+	})
+
+	t.Run("canceled during the request", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		started := make(chan struct{}, 1)
+		c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select { // never answers: the client has to give up on its own
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		}))
+		go func() {
+			select {
+			case <-started:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+
+		_, _, err := c.GetBlob(ctx, hash)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("GetBlob() error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("errors do not leak the credential", func(t *testing.T) {
+		key := strings.Split(testCredential, ":")[1]
+		tests := []struct {
+			name        string
+			handler     http.HandlerFunc
+			closeServer bool
+		}{
+			{"unauthorized", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				w.Write([]byte(`{"error":"UNAUTHORIZED","message":"unauthorized"}`))
+			}, false},
+			{"not found", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				w.Write([]byte(`{"error":"NOT_FOUND","message":"resource not found"}`))
+			}, false},
+			{"response outside the protocol", func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+			}, false},
+			{"missing Content-Length", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				w.Write([]byte("hello"))
+			}, false},
+			{"server unreachable", func(w http.ResponseWriter, r *http.Request) {}, true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				c, srv := newTestClient(t, tt.handler)
+				if tt.closeServer {
+					srv.Close()
+				}
+				body, _, err := c.GetBlob(context.Background(), hash)
+				if body != nil {
+					body.Close()
+				}
+				if err == nil {
+					t.Fatal("GetBlob() error = nil, want an error")
+				}
+				if strings.Contains(err.Error(), testCredential) || strings.Contains(err.Error(), key) {
+					t.Error("error message leaks the credential")
+				}
+			})
+		}
+	})
 }
