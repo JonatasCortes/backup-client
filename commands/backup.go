@@ -4,7 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"backup-client/httpclient"
 	"backup-client/scan"
@@ -40,16 +44,40 @@ func Backup(ctx context.Context, args []string, stdout io.Writer, client snapsho
 		return err
 	}
 
+	// makes path mandatory
 	if err := requireOptions(fs, "path"); err != nil {
 		return err
 	}
 
-	// return the name of folder that will be backup
+	// save the name of folder that will be backup
 	folderName, err := snapshotFolderName(*path, *name)
 
 	if err != nil {
 		return err
 	}
+
+	//phase 1: scan. Warnings (skipped files) go to stderr.
+	fmt.Fprintln(stdout, "scanning folder...")
+
+	entries, err := scanner.List(ctx, *path, os.Stderr)
+
+	if err != nil {
+		return err
+	}
+
+	if len(entries) == 0 {
+		return fmt.Errorf("folder %s has no regular files", *path)
+	}
+
+	// Before hashing or sending anything we verify files names: the server would only say
+	// INVALID_REQUEST, without saying which file is the problem.
+	for _, e := range entries {
+		if reason := invalidPathReason(e.Path); reason != "" {
+			return fmt.Errorf("file name %q is not accepted: %s", e.Path, reason)
+		}
+	}
+
+	//phase 2: hash
 
 }
 
@@ -69,4 +97,17 @@ func snapshotFolderName(path, name string) (string, error) {
 		return "", fmt.Errorf("cannot derive a folder name from %s: use --name", path)
 	}
 	return base, nil
+}
+
+// invalidPathReason returns why the protocol would refuse p, or "" if it is fine.
+func invalidPathReason(p string) string {
+	switch {
+	case !utf8.ValidString(p):
+		return "it is not valid UTF-8"
+	case strings.ContainsRune(p, '\\'):
+		return "it contains a backslash"
+	case strings.IndexFunc(p, unicode.IsControl) >= 0:
+		return "it contains a control character"
+	}
+	return ""
 }
