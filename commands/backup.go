@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -28,6 +29,13 @@ type snapshotCreator interface {
 type fileScanner interface {
 	List(ctx context.Context, root string, warn io.Writer) ([]scan.Entry, error)
 	HashFile(ctx context.Context, absPath string) (hash string, size int64, err error)
+}
+
+// blobSource says where the content of a hash can be read again for upload.
+type blobSource struct {
+	relPath string // shown to the person if the file changes
+	absPath string
+	size    int64 // bytes read while hashing
 }
 
 // Backup runs "backup-client backup --path <path> [--label <text>]".
@@ -80,6 +88,8 @@ func Backup(ctx context.Context, args []string, stdout io.Writer, client snapsho
 	//phase 2: hash
 	files := make([]httpclient.FileEntry, 0, len(entries))
 	hashes := make([]string, 0, len(entries))
+	// sources save the files characteristics  of each hash in a dict. will be useful in phase 4
+	sources := make(map[string]blobSource, len(entries))
 	//extract the hashes of each file and compile a list of files
 	for _, e := range entries {
 		hash, tam, err := scanner.HashFile(ctx, e.AbsPath)
@@ -95,9 +105,49 @@ func Backup(ctx context.Context, args []string, stdout io.Writer, client snapsho
 			ModTime: e.ModTime,
 			Hash:    hash,
 		})
+
+		if _, jaVisto := sources[hash]; !jaVisto {
+			sources[hash] = blobSource{relPath: e.Path, absPath: e.AbsPath, size: tam}
+		}
 	}
 
 	//// Phase 3: propose.
+
+	fmt.Println(stdout, "proposing %d files to the server...\n", len(files))
+
+	// catch the hashes that the serve does not have yet
+	missing, err := client.Propose(ctx, hashes)
+
+	if err != nil {
+		return FormatAPIError(err)
+	}
+
+	if len(missing) > 0 {
+		fmt.Println(stdout, "uploading %d blobs", len(missing))
+	}
+
+	for _, hash := range missing {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		src := sources[hash]
+
+		if err := uploadBlob(ctx, client, hash, src); err != nil {
+			return err
+		}
+	}
+
+	fmt.Println(stdout, "creating snapshot...")
+	snapshot, err := client.CreateSnapshot(ctx, httpclient.CreateSnapshotRequest{FolderName: folderName,
+		Label: *label,
+		Files: files})
+
+	fmt.Println(stdout, "snapshot %s created succefully.", snapshot.SnapshotID)
+
+	if err != nil {
+		return snapshotError(err)
+	}
+	return nil
 }
 
 // snapshotFolderName returns the folder name of the snapshot: --name when
@@ -129,4 +179,49 @@ func invalidPathReason(p string) string {
 		return "it contains a control character"
 	}
 	return ""
+}
+
+// uploadBlob sends one file. It is a function of its own so that the file is
+// closed (by the defer) as soon as this one upload ends, and never stays open
+// until the end of the loop in Backup.
+func uploadBlob(ctx context.Context, client snapshotCreator, hash string, src blobSource) error {
+	f, err := os.Open(src.absPath)
+	if err != nil {
+		return fmt.Errorf("opening %s: %w", src.relPath, err)
+	}
+	defer f.Close()
+
+	if err := client.PutBlob(ctx, hash, f, src.size); err != nil {
+		return uploadError(err, src.relPath)
+	}
+	return nil
+}
+
+// uploadError translates the error of PutBlob. INVALID_HASH needs the file
+// name, which FormatAPIError does not have.
+func uploadError(err error, file string) error {
+	var apiErr *httpclient.APIError
+	if errors.As(err, &apiErr) && apiErr.Code == "INVALID_HASH" {
+		return fmt.Errorf("the file %s changed while it was being backed up: run the backup again", file)
+	}
+	return formatError(err)
+}
+
+// snapshotError translates the error of CreateSnapshot. Here INVALID_REQUEST
+// points at --name, --label and the file names.
+func snapshotError(err error) error {
+	var apiErr *httpclient.APIError
+	if errors.As(err, &apiErr) && apiErr.Code == "INVALID_REQUEST" {
+		return errors.New("the server refused the snapshot: check --name, --label and the file names")
+	}
+	return formatError(err)
+}
+
+// formatError passes network errors through FormatAPIError. A cancelled
+// context (Ctrl+C) is returned untouched, so the caller can print "interrupted".
+func formatError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return FormatAPIError(err)
 }
