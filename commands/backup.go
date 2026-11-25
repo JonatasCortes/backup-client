@@ -78,7 +78,26 @@ func Backup(ctx context.Context, args []string, stdout io.Writer, client snapsho
 	}
 
 	//phase 2: hash
+	files := make([]httpclient.FileEntry, 0, len(entries))
+	hashes := make([]string, 0, len(entries))
+	//extract the hashes of each file and compile a list of files
+	for _, e := range entries {
+		hash, tam, err := scanner.HashFile(ctx, e.AbsPath)
+		hashes = append(hashes, hash)
 
+		if err != nil {
+			return err
+		}
+
+		files = append(files, httpclient.FileEntry{
+			Path:    e.Path,
+			Size:    tam,
+			ModTime: e.ModTime,
+			Hash:    hash,
+		})
+	}
+
+	//// Phase 3: propose.
 }
 
 // snapshotFolderName returns the folder name of the snapshot: --name when
