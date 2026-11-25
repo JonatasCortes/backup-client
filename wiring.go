@@ -7,7 +7,26 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+
+	"backup-client/scan"
 )
+
+// diskScanner is the real fileScanner of commands.Backup: it forwards each
+// method to the scan package and to the operating system.
+type realScanner struct{}
+
+func (realScanner) List(ctx context.Context, root string, warn io.Writer) ([]scan.Entry, error) {
+	return scan.List(ctx, root, warn)
+}
+
+func (realScanner) HashFile(ctx context.Context, absPath string) (string, int64, error) {
+	return scan.HashFile(ctx, absPath)
+}
+
+func (realScanner) Open(absPath string) (io.ReadCloser, error) {
+	return os.Open(absPath)
+}
 
 // loadClient reads the configuration and returns a ready-to-use HTTP client.
 // It returns an error stub ("not implemented") for now.
@@ -29,7 +48,13 @@ func defaultHandlers() map[string]handler {
 		},
 
 		"backup": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return errors.New("backup is not implemented yet")
+
+			client, err := loadClient()
+
+			if err != nil {
+				return err
+			}
+			return commands.Backup(ctx, args, stdout, stderr, client, realScanner{})
 		},
 
 		"list": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
