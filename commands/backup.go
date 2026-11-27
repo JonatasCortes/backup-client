@@ -47,7 +47,7 @@ type blobSource struct {
 func Backup(ctx context.Context, args []string, stdout, stderr io.Writer, client snapshotCreator, scanner fileScanner) error {
 	fs := newFlagSet("backup")
 	path := fs.String("path", "", "folder to back up (required)")
-	name := fs.String("name", "", "name of the snapshots folder (default: the name of --path)")
+	name := fs.String("name", "", "name of the snapshot's folder (default: the last element of --path)")
 	label := fs.String("label", "", "text that describes this snapshot")
 
 	if err := parseFlags(fs, args, backupSynopsis, stdout); err != nil {
