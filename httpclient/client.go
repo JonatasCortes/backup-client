@@ -257,8 +257,8 @@ func (c *Client) GetBlob(ctx context.Context, hash string) (body io.ReadCloser, 
 	}
 
 	if resp.ContentLength < 0 {
-	resp.Body.Close()
-	return nil, 0, fmt.Errorf("invalid response from server: %w", ErrNoContentLength)
+		resp.Body.Close()
+		return nil, 0, fmt.Errorf("invalid response from server: %w", ErrNoContentLength)
 	}
 
 	return resp.Body, resp.ContentLength, nil
