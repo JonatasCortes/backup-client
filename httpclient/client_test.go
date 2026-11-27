@@ -762,6 +762,11 @@ func TestGetBlob(t *testing.T) {
 		if !strings.Contains(err.Error(), "Content-Length") {
 			t.Errorf("error = %v, want it to mention Content-Length", err)
 		}
+
+		if !errors.Is(err, ErrNoContentLength) {
+			t.Errorf("error = %v, want errors.Is ErrNoContentLength", err)
+		}
+		
 		if body != nil || size != 0 {
 			t.Errorf("got body = %v, size = %d, want nil and 0 on error", body, size)
 		}
