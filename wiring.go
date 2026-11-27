@@ -74,7 +74,11 @@ func defaultHandlers() map[string]handler {
 		},
 
 		"delete": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return errors.New("delete is not implemented yet")
+			client, err := loadClient()
+			if err != nil {
+				return err
+			}
+			return commands.Delete(ctx, args, stdout, client)
 		},
 	}
 }
