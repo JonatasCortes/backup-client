@@ -12,18 +12,22 @@ import (
 	"backup-client/scan"
 )
 
-// diskScanner is the real fileScanner of commands.Backup: it forwards each
+// realScanner is the real fileScanner of commands.Backup: it forwards each
 // method to the scan package and to the operating system.
 type realScanner struct{}
 
+// List delegates folder traversal to scan.List.
 func (realScanner) List(ctx context.Context, root string, warn io.Writer) ([]scan.Entry, error) {
 	return scan.List(ctx, root, warn)
 }
 
+// HashFile delegates file hashing to scan.HashFile.
 func (realScanner) HashFile(ctx context.Context, absPath string) (string, int64, error) {
 	return scan.HashFile(ctx, absPath)
 }
 
+// Open opens the file at absPath for reading via os.Open. The caller is
+// responsible for closing the returned ReadCloser.
 func (realScanner) Open(absPath string) (io.ReadCloser, error) {
 	return os.Open(absPath)
 }
