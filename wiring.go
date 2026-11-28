@@ -70,7 +70,11 @@ func defaultHandlers() map[string]handler {
 		},
 
 		"restore": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-			return errors.New("restore is not implemented yet")
+			client, err := loadClient()
+			if err != nil {
+				return err
+			}
+			return commands.Restore(ctx, args, stdout, client)
 		},
 
 		"delete": func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
