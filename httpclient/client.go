@@ -231,6 +231,10 @@ func (c *Client) PutBlob(ctx context.Context, hash string, r io.Reader, size int
 	return checkStatus(resp, http.StatusCreated)
 }
 
+// ErrNoContentLength is returned by GetBlob when the response has no
+// Content-Length header, so the size of the download cannot be checked.
+var ErrNoContentLength = errors.New("missing Content-Length header")
+
 // GetBlob downloads a blob stream from the server. On success (HTTP 200) it
 // returns the response body and the Content-Length. The caller MUST close
 // the returned body when done reading.
@@ -254,7 +258,7 @@ func (c *Client) GetBlob(ctx context.Context, hash string) (body io.ReadCloser, 
 
 	if resp.ContentLength < 0 {
 		resp.Body.Close()
-		return nil, 0, fmt.Errorf("invalid response from server: missing Content-Length header")
+		return nil, 0, fmt.Errorf("invalid response from server: %w", ErrNoContentLength)
 	}
 
 	return resp.Body, resp.ContentLength, nil
