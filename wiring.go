@@ -5,7 +5,6 @@ import (
 	"backup-client/config"
 	"backup-client/httpclient"
 	"context"
-	"errors"
 	"io"
 	"os"
 
@@ -32,10 +31,25 @@ func (realScanner) Open(absPath string) (io.ReadCloser, error) {
 	return os.Open(absPath)
 }
 
-// loadClient reads the configuration and returns a ready-to-use HTTP client.
-// It returns an error stub ("not implemented") for now.
+// loadClient reads the saved configuration and returns a ready-to-use HTTP client.
+// It does not contact the server: a wrong address or credential only shows up
+// in the first command that talks to it.
 func loadClient() (*httpclient.Client, error) {
-	return nil, errors.New("not implemented")
+	dir, err := config.DefaultDir()
+	if err != nil {
+		return nil, err
+	}
+	return loadClientFrom(dir)
+}
+
+// loadClientFrom does the work of loadClient for the config folder dir. It
+// exists so that tests can use a temporary folder.
+func loadClientFrom(dir string) (*httpclient.Client, error) {
+	cfg, err := config.NewStore(dir).Load()
+	if err != nil {
+		return nil, err // already a final message; may be config.ErrNotLoggedIn
+	}
+	return httpclient.NewClient(cfg.Server, cfg.Credential, nil), nil
 }
 
 // defaultHandlers returns the table of real subcommands, keyed by their name:
